@@ -235,7 +235,7 @@ async def select_character_with_gemma3(text: str, guild_id: int) -> tuple[bool, 
         # Fallback: nếu timeout mà tin nhắn chứa từ khóa gọi bot thì vẫn rep DEFAULT để không im lặng
         low = text.lower()
         if any(k in low for k in ["bot ơi", "bot oi", "ê bot", "gena", "gema", "bot " ]):
-            print(f"🔁 [Watcher Fallback] timeout nhưng chứa keyword bot -> cho rep DEFAULT")
+            print("🔁 [Watcher Fallback] timeout nhưng chứa keyword bot -> cho rep DEFAULT")
             return True, None
         return False, None
     except Exception as e:
@@ -342,7 +342,7 @@ class Watcher(commands.Cog):
 
         # FIX double-rep: Khi mention bot, để event.py (handler chính) rep 1 lần, watcher bỏ qua để tránh rep 2 lần
         if _mentions_bot:
-            print(f"🔍 [Watcher Debug] Mention bot -> BỎ QUA watcher (nhường cho event.py rep 1 lần, tránh double)")
+            print("🔍 [Watcher Debug] Mention bot -> BỎ QUA watcher (nhường cho event.py rep 1 lần, tránh double)")
             return
         # Trường hợp duy nhất watcher xử lý: Watcher BẬT và KHÔNG mention -> qua Gemma 4 selector
         if _watcher_enabled:
@@ -374,7 +374,7 @@ class Watcher(commands.Cog):
                 print(f"🔇 [Watcher] Bỏ qua do user đã mute (đừng rep) : {repr(content[:60])}")
                 return
             if content.strip():
-                print(f"🔍 [Watcher Debug] Watcher BẬT -> gọi Gemma 4 selector...")
+                print("🔍 [Watcher Debug] Watcher BẬT -> gọi Gemma 4 selector...")
                 should_reply, selected_character = await select_character_with_gemma3(content, message.guild.id)
                 if should_reply and selected_character:
                     print(f"👁️ [Watcher] Gemma chọn character: {selected_character['name']} ({selected_character['role_id']}) cho tin nhắn: {content[:80]}")
@@ -382,13 +382,13 @@ class Watcher(commands.Cog):
                     print(f"👁️ [Watcher] Gemma chọn DEFAULT (GenA-Bot) cho tin nhắn: {content[:80]}")
                 else:
                     print(f"👁️ [Watcher] Gemma quyết định KHÔNG rep cho: {content[:80]}")
-                    print(f"🔍 [Watcher Debug] -> Không rep, kết thúc watcher branch")
+                    print("🔍 [Watcher Debug] -> Không rep, kết thúc watcher branch")
                     return
             else:
-                print(f"🔍 [Watcher Debug] Bỏ qua do content rỗng/attachment -> không rep")
+                print("🔍 [Watcher Debug] Bỏ qua do content rỗng/attachment -> không rep")
                 return
         else:
-            print(f"🔍 [Watcher Debug] Watcher TẮT và không mention -> bỏ qua")
+            print("🔍 [Watcher Debug] Watcher TẮT và không mention -> bỏ qua")
             return
 
         if not should_reply:

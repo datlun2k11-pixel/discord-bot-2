@@ -1,7 +1,6 @@
 # Đầu file cmd.py
 import discord
 from discord import app_commands
-from discord.ext import commands
 import config
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List
@@ -246,7 +245,7 @@ class EditCharacterModal(discord.ui.Modal, title="Chỉnh sửa Character"):
         pfp_to_check = self.pfp or _pending_character_pfps.pop(interaction.user.id, None)
         if pfp_to_check:
             if pfp_to_check.size > MAX_AVATAR_SIZE:
-                await interaction.response.send_message(f"❌ File avatar quá lớn — phải < 20MB!", ephemeral=True)
+                await interaction.response.send_message("❌ File avatar quá lớn — phải < 20MB!", ephemeral=True)
                 return
             if pfp_to_check.content_type and not pfp_to_check.content_type.startswith("image/"):
                 await interaction.response.send_message("❌ Avatar phải là file ảnh!", ephemeral=True)
@@ -317,7 +316,6 @@ def register_commands(bot):
                 description="Bạn không có quyền Administrator để thực hiện lệnh này.",
                 color=ERROR_COLOR
             )
-            await interaction.response.send_message(embed=embed, ephemeral=True)
         else:
             err_desc = "Đã xảy ra lỗi: `" + str(error) + "`"
             embed = discord.Embed(
@@ -325,6 +323,9 @@ def register_commands(bot):
                 description=err_desc,
                 color=ERROR_COLOR
             )
+        if interaction.response.is_done():
+            await interaction.followup.send(embed=embed, ephemeral=True)
+        else:
             await interaction.response.send_message(embed=embed, ephemeral=True)
 
     # --- CHARACTER WEBHOOK SYSTEM (/character) ---
@@ -904,7 +905,6 @@ Joke phải:
             # Lưu giá trị cũ
             old_count = bot_config.rpd_count
             old_limit = config.FLASH_RPD_LIMIT
-            old_date = bot_config.rpd_date
             
             # Cập nhật giá trị mới
             bot_config.rpd_count = rpd_count
