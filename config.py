@@ -4,11 +4,8 @@ import json
 import time
 import tempfile
 import shutil
-import math
-import random
 from datetime import datetime, timezone, timedelta
-from typing import Dict, List, Optional, Any, Tuple
-from collections import defaultdict
+from typing import Dict, List, Optional, Tuple
 import requests
 import discord
 from google import genai
@@ -282,7 +279,7 @@ class BotConfig:
                 lock_date = datetime.fromtimestamp(self.api_locked_until, tz=timezone(timedelta(hours=7))).strftime("%Y-%m-%d")
                 if lock_date != today:
                     self.api_locked_until = 0.0
-                    print(f"✅ Đã reset API lock do sang ngày mới")
+                    print("✅ Đã reset API lock do sang ngày mới")
             print(f"📅 Đã reset RPD cho ngày mới: {today}")
     # === KẾT THÚC PHƯƠNG THỨC CẦN THÊM ===
 
@@ -295,8 +292,6 @@ class BotConfig:
     
     def cleanup_stale_chat_history(self, max_age_hours: int = 24):
         """Dọn dẹp chat_history cũ (tránh memory leak khi chạy dài hạn)"""
-        now = time.time()
-        cutoff = now - (max_age_hours * 3600)
         
         # Xóa các context không được sử dụng trong vòng 24 giờ
         keys_to_delete = []
@@ -424,7 +419,6 @@ class BotConfig:
         
         lines = text.split("\n")
         filtered = []
-        skip_block = False
         
         for line in lines:
             stripped = line.strip()
@@ -870,7 +864,6 @@ def _backup_characters_to_github_if_configured():
         import base64
         # Lấy sha hiện tại
         headers = {"Authorization": f"token {token}", "Accept": "application/vnd.github.v3+json"}
-        get_url = f"https://api.github.com/repos/{repo}/contents/{char_path}"
         # GitHub repo path thường là data/characters.json (từ root)
         # Nếu DATA_DIR là /data thì vẫn push vào data/characters.json trong repo
         github_path = "data/characters.json"
@@ -1050,21 +1043,30 @@ def load_all_data():
         path = _resolve_path("guild_settings.json")
         if path and os.path.exists(path):
             with open(path, "r", encoding="utf-8") as f:
-                config.guild_settings = json.load(f)
+                data = json.load(f)
+                if isinstance(data, dict):
+                    config.guild_settings.clear()
+                    config.guild_settings.update(data)
                 print(f"✅ Loaded guild_settings: {len(config.guild_settings)} guilds")
                 
         # Load provider_settings
         path = _resolve_path("provider_settings.json")
         if path and os.path.exists(path):
             with open(path, "r", encoding="utf-8") as f:
-                config.provider_settings = json.load(f)
+                data = json.load(f)
+                if isinstance(data, dict):
+                    config.provider_settings.clear()
+                    config.provider_settings.update(data)
                 print(f"✅ Loaded provider_settings: {len(config.provider_settings)} guilds")
 
         # Load custom roles
         path = _resolve_path("custom_roles.json")
         if path and os.path.exists(path):
             with open(path, "r", encoding="utf-8") as f:
-                config.custom_roles = json.load(f)
+                data = json.load(f)
+                if isinstance(data, dict):
+                    config.custom_roles.clear()
+                    config.custom_roles.update(data)
                 print(f"✅ Loaded custom_roles: {len(config.custom_roles)} roles")
 
         # Load current_model_id
@@ -1109,12 +1111,14 @@ def load_all_data():
                 raw = json.load(f)
                 # raw: {guild_id_str: {role_id_str: {...}}}
                 # Đảm bảo keys là str
-                config.characters = {str(k): {str(rk): rv for rk, rv in v.items()} for k, v in raw.items()} if isinstance(raw, dict) else {}
+                parsed = {str(k): {str(rk): rv for rk, rv in v.items()} for k, v in raw.items()} if isinstance(raw, dict) else {}
+                config.characters.clear()
+                config.characters.update(parsed)
                 total = sum(len(v) for v in config.characters.values())
                 print(f"✅ Loaded characters: {total} characters in {len(config.characters)} guilds")
         else:
             # Migration: nếu trước đó dùng SQLite/empty, tạo file rỗng
-            config.characters = {}
+            config.characters.clear()
 
         
         return True

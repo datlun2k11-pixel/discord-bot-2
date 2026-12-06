@@ -108,7 +108,6 @@ def _get_save_lock() -> asyncio.Lock:
 
 def load_memory():
     """Load memory từ file JSON khi bot khởi động"""
-    global CHANNEL_MEMORY
     if os.path.exists(MEMORY_FILE):
         try:
             with open(MEMORY_FILE, "r", encoding="utf-8") as f:
@@ -876,7 +875,6 @@ def register_events(bot):
                 config._spam_cleanup_counter = 0
             config._spam_cleanup_counter += 1
             if config._spam_cleanup_counter % 100 == 0:
-                cutoff = now - 3600  # 1 giờ
                 keys_to_del = [
                     uid for uid, data in config.SPAM_TRACKER.items()
                     if data["blocked_until"] < now and not data["last_msgs"]
