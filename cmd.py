@@ -1191,3 +1191,37 @@ Joke phải:
         )
         
         await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    # --- CLEAR_CTX COMMAND ---
+    @bot.tree.command(name="clear_ctx", description="🧹 Dọn sạch context/lịch sử chat của kênh hiện tại để tránh bot lặp từ")
+    async def clear_ctx(interaction: discord.Interaction):
+        ctx_key = config.get_context_key(interaction)
+        cleared_chat = config.chat_history.pop(ctx_key, None)
+        if config.config.chat_history is not config.chat_history:
+            config.config.chat_history.pop(ctx_key, None)
+
+        cleared_mem = None
+        try:
+            import event
+            if interaction.channel_id and interaction.channel_id in event.CHANNEL_MEMORY:
+                cleared_mem = event.CHANNEL_MEMORY.pop(interaction.channel_id, None)
+                event.save_memory()
+        except Exception:
+            pass
+
+        config.save_all_data()
+
+        chat_cnt = len(cleared_chat) if isinstance(cleared_chat, list) else 0
+        mem_cnt = len(cleared_mem) if cleared_mem is not None else 0
+
+        embed = discord.Embed(
+            title="🧹 Đã dọn sạch Context",
+            description=(
+                f"Đã xóa lịch sử hội thoại cho kênh hiện tại.\n"
+                f"• **Chat History:** `{chat_cnt}` tin nhắn\n"
+                f"• **Channel Memory:** `{mem_cnt}` tin nhắn\n\n"
+                f"Bot sẽ bắt đầu cuộc trò chuyện mới hoàn toàn!"
+            ),
+            color=SUCCESS_COLOR,
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
