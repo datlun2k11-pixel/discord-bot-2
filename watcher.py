@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import re
 import discord
@@ -7,6 +8,8 @@ from discord import app_commands
 from discord.ext import commands
 from google.genai import types
 import config
+
+log = logging.getLogger("watcher")
 
 # --- Groq watcher (ưu tiên) ---
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
@@ -101,8 +104,7 @@ def _build_selector_prompt(text: str, guild_chars: dict) -> str:
 
 
 async def _call_groq_selector(prompt: str) -> str:
-    """Gọi Groq OpenAI-compatible API. Trả về raw text."""
-    import aiohttp
+    """Gọi Groq OpenAI-compatible API. Trả về raw text. Dùng shared session (tối ưu)."""
     if not GROQ_API_KEY:
         raise RuntimeError("GROQ_API_KEY chưa set")
     payload = {
@@ -112,20 +114,20 @@ async def _call_groq_selector(prompt: str) -> str:
         "max_tokens": 200,
         "response_format": {"type": "json_object"},
     }
-    async with aiohttp.ClientSession() as session:
-        async with session.post(
-            f"{GROQ_BASE_URL}/chat/completions",
-            headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
-            json=payload,
-        ) as resp:
-            data = await resp.json()
-            if resp.status != 200:
-                raise RuntimeError(f"Groq API {resp.status}: {data}")
-            choices = data.get("choices") or []
-            if not choices:
-                raise RuntimeError(f"Groq empty choices: {data}")
-            content = choices[0].get("message", {}).get("content") or ""
-            return content
+    session = await config.get_http_session()
+    async with session.post(
+        f"{GROQ_BASE_URL}/chat/completions",
+        headers={"Authorization": f"Bearer {GROQ_API_KEY}", "Content-Type": "application/json"},
+        json=payload,
+    ) as resp:
+        data = await resp.json()
+        if resp.status != 200:
+            raise RuntimeError(f"Groq API {resp.status}: {data}")
+        choices = data.get("choices") or []
+        if not choices:
+            raise RuntimeError(f"Groq empty choices: {data}")
+        content = choices[0].get("message", {}).get("content") or ""
+        return content
 
 
 async def select_character_with_gemma3(text: str, guild_id: int) -> tuple[bool, dict | None]:
@@ -150,16 +152,16 @@ async def select_character_with_gemma3(text: str, guild_id: int) -> tuple[bool, 
         # Ưu tiên Groq nếu có key
         if GROQ_API_KEY:
             try:
-                print(f"🔍 [Watcher Debug] Gọi Groq {GROQ_MODEL_ID} selector | guild={guild_id} | chars={len(guild_chars)} | text={repr(text[:80])}")
+                log.debug("Gọi Groq %s selector | guild=%s | chars=%s | text=%r", GROQ_MODEL_ID, guild_id, len(guild_chars), text[:80])
                 raw = await asyncio.wait_for(_call_groq_selector(selector_prompt), timeout=8.0)
                 _elapsed = time.time() - _t0
-                print(f"🔍 [Watcher Debug] Groq raw ({_elapsed:.2f}s): {repr(raw[:400])}")
+                log.debug("Groq raw (%.2fs): %r", _elapsed, raw[:400])
             except Exception as e_groq:
-                print(f"⚠️ [Watcher] Groq lỗi, fallback Gemma: {e_groq}")
+                log.warning("⚠️ [Watcher] Groq lỗi, fallback Gemma: %s", e_groq)
                 # Fallback Gemma
                 cfg = types.GenerateContentConfig(temperature=0.0, max_output_tokens=512)
                 _t0 = time.time()
-                print(f"🔍 [Watcher Debug] Fallback Gemma 4 selector | guild={guild_id}")
+                log.debug("Fallback Gemma 4 selector | guild=%s", guild_id)
                 response = await asyncio.wait_for(
                     config._async_client.models.generate_content(model=GEMMA_MODEL_ID, contents=[selector_prompt], config=cfg),
                     timeout=15.0,
@@ -171,12 +173,11 @@ async def select_character_with_gemma3(text: str, guild_id: int) -> tuple[bool, 
                         raw = response.text or ""
                     except Exception:
                         raw = ""
-                print(f"🔍 [Watcher Debug] Gemma fallback raw ({_elapsed:.2f}s): {repr(raw[:400])}")
+                log.debug("Gemma fallback raw (%.2fs): %r", _elapsed, raw[:400])
         else:
             # Không có Groq key -> dùng Gemma
             cfg = types.GenerateContentConfig(temperature=0.0, max_output_tokens=512)
-            print(f"🔍 [Watcher Debug] Gọi Gemma 4 selector (không có GROQ_API_KEY) | guild={guild_id} | chars={len(guild_chars)} | text={repr(text[:80])}")
-            print(f"🔍 [Watcher Debug] Prompt preview: {selector_prompt[:300]}...")
+            log.debug("Gọi Gemma 4 selector (không có GROQ_API_KEY) | guild=%s | chars=%s | text=%r", guild_id, len(guild_chars), text[:80])
             response = await asyncio.wait_for(
                 config._async_client.models.generate_content(model=GEMMA_MODEL_ID, contents=[selector_prompt], config=cfg),
                 timeout=15.0,
@@ -188,7 +189,7 @@ async def select_character_with_gemma3(text: str, guild_id: int) -> tuple[bool, 
                     raw = response.text or ""
                 except Exception:
                     raw = ""
-            print(f"🔍 [Watcher Debug] Gemma raw ({_elapsed:.2f}s): {repr(raw[:400])}")
+            log.debug("Gemma raw (%.2fs): %r", _elapsed, raw[:400])
 
         obj = _extract_json(raw)
         if not obj:
@@ -196,9 +197,9 @@ async def select_character_with_gemma3(text: str, guild_id: int) -> tuple[bool, 
             normalized = raw.strip().lower()
             if "true" in normalized and "false" not in normalized:
                 # Không xác định được character -> default
-                print(f"⚠️ [Gemma3 Selector] không parse JSON, fallback true/DEFAULT, raw: {raw[:100]}")
+                log.warning("[Selector] không parse JSON, fallback true/DEFAULT, raw: %s", raw[:100])
                 return True, None
-            print(f"⚠️ [Gemma3 Selector] không parse được JSON, coi như false. raw: {raw[:200]}")
+            log.warning("[Selector] không parse được JSON, coi như false. raw: %s", raw[:200])
             return False, None
 
         should_reply = bool(obj.get("should_reply"))
@@ -227,20 +228,19 @@ async def select_character_with_gemma3(text: str, guild_id: int) -> tuple[bool, 
                 return True, c
 
         # ID không tồn tại -> fallback DEFAULT để vẫn reply
-        print(f"⚠️ [Gemma3 Selector] character_id {char_id_str} không tồn tại, fallback DEFAULT")
+        log.warning("[Selector] character_id %s không tồn tại, fallback DEFAULT", char_id_str)
         return True, None
 
     except asyncio.TimeoutError:
-        print(f"⚠️ [Gemma3 Selector] timeout 15s với text: {text[:80]} | chars={len(guild_chars)} -> fallback check keyword 'bot ơi'")
+        log.warning("[Selector] timeout với text: %s | chars=%s -> fallback check keyword 'bot ơi'", text[:80], len(guild_chars))
         # Fallback: nếu timeout mà tin nhắn chứa từ khóa gọi bot thì vẫn rep DEFAULT để không im lặng
         low = text.lower()
         if any(k in low for k in ["bot ơi", "bot oi", "ê bot", "gena", "gema", "bot " ]):
-            print("🔁 [Watcher Fallback] timeout nhưng chứa keyword bot -> cho rep DEFAULT")
+            log.info("🔁 [Watcher Fallback] timeout nhưng chứa keyword bot -> cho rep DEFAULT")
             return True, None
         return False, None
     except Exception as e:
-        print(f"⚠️ [Gemma3 Selector] lỗi: {e}")
-        import traceback; traceback.print_exc()
+        log.error("[Selector] lỗi: %s", e, exc_info=True)
         # Fallback tương tự nếu lỗi bất ngờ mà có keyword bot
         low = text.lower() if text else ""
         if any(k in low for k in ["bot ơi", "bot oi"]):
@@ -274,7 +274,7 @@ async def _get_or_create_webhook(channel, bot_user) -> discord.Webhook | None:
         wh = await target_channel.create_webhook(name="GenA-Character", reason="Watcher character selector")
         return wh
     except Exception as e:
-        print(f"⚠️ [Watcher] webhook lỗi: {e}")
+        log.warning("webhook lỗi: %s", e)
         return None
 
 
@@ -335,16 +335,15 @@ class Watcher(commands.Cog):
         should_reply = False
         selected_character: dict | None = None
 
-        # Debug trạng thái watcher cho mỗi tin nhắn (để tui biết sao "bot ơi" không rep)
         _watcher_enabled = watcher_status.get(message.channel.id, False)
         _mentions_bot = self.bot.user in message.mentions if self.bot.user else False
-        print(f"🔍 [Watcher Debug] on_message guild={message.guild.id} channel={message.channel.id} watcher={_watcher_enabled} content={repr(message.content[:100])} mentions_bot={_mentions_bot}")
+        log.debug("on_message guild=%s channel=%s watcher=%s content=%r mentions_bot=%s", message.guild.id, message.channel.id, _watcher_enabled, message.content[:100], _mentions_bot)
 
         # FIX double-rep: Khi mention bot, để event.py (handler chính) rep 1 lần, watcher bỏ qua để tránh rep 2 lần
         if _mentions_bot:
-            print("🔍 [Watcher Debug] Mention bot -> BỎ QUA watcher (nhường cho event.py rep 1 lần, tránh double)")
+            log.debug("Mention bot -> bỏ qua watcher (nhường event.py, tránh double)")
             return
-        # Trường hợp duy nhất watcher xử lý: Watcher BẬT và KHÔNG mention -> qua Gemma 4 selector
+        # Trường hợp duy nhất watcher xử lý: Watcher BẬT và KHÔNG mention -> qua AI selector
         if _watcher_enabled:
             content = message.content or ""
             # --- MUTE LOGIC: "bot ơi đừng rep t" -> rep "ok k rep" 1 lần rồi im ---
@@ -353,42 +352,38 @@ class Watcher(commands.Cog):
             if _MUTE_PAT.search(low):
                 if mute_key not in watcher_muted:
                     watcher_muted.add(mute_key)
-                    print(f"🔇 [Watcher] User {message.author} ({message.author.id}) mute tại #{message.channel.id} do: {repr(content[:80])}")
+                    log.info("🔇 User %s mute tại #%s do: %r", message.author, message.channel.id, content[:80])
                     try:
                         await message.reply("ok k rep 🥀", mention_author=False)
                     except Exception as e:
-                        print(f"⚠️ [Watcher] mute ack fail: {e}")
-                else:
-                    print(f"🔇 [Watcher] User đã mute rồi, bỏ qua: {repr(content[:50])}")
+                        log.warning("mute ack fail: %s", e)
                 return
             if _UNMUTE_PAT.search(low) and mute_key in watcher_muted:
                 watcher_muted.remove(mute_key)
-                print(f"🔊 [Watcher] User {message.author} unmute tại #{message.channel.id}")
+                log.info("🔊 User %s unmute tại #%s", message.author, message.channel.id)
                 try:
                     await message.reply("ok rep lại nè 🥀", mention_author=False)
                 except:
                     pass
                 return
-            # Nếu đã mute trước đó -> im lặng, không gọi Gemma
+            # Nếu đã mute trước đó -> im lặng, không gọi AI
             if mute_key in watcher_muted:
-                print(f"🔇 [Watcher] Bỏ qua do user đã mute (đừng rep) : {repr(content[:60])}")
+                log.debug("Bỏ qua do user đã mute: %r", content[:60])
                 return
             if content.strip():
-                print("🔍 [Watcher Debug] Watcher BẬT -> gọi Gemma 4 selector...")
+                log.debug("Watcher BẬT -> gọi AI selector...")
                 should_reply, selected_character = await select_character_with_gemma3(content, message.guild.id)
                 if should_reply and selected_character:
-                    print(f"👁️ [Watcher] Gemma chọn character: {selected_character['name']} ({selected_character['role_id']}) cho tin nhắn: {content[:80]}")
+                    log.info("👁️ Selector chọn character: %s (%s) cho: %s", selected_character['name'], selected_character['role_id'], content[:80])
                 elif should_reply:
-                    print(f"👁️ [Watcher] Gemma chọn DEFAULT (GenA-Bot) cho tin nhắn: {content[:80]}")
+                    log.info("👁️ Selector chọn DEFAULT (GenA-Bot) cho: %s", content[:80])
                 else:
-                    print(f"👁️ [Watcher] Gemma quyết định KHÔNG rep cho: {content[:80]}")
-                    print("🔍 [Watcher Debug] -> Không rep, kết thúc watcher branch")
+                    log.debug("Selector quyết định KHÔNG rep cho: %s", content[:80])
                     return
             else:
-                print("🔍 [Watcher Debug] Bỏ qua do content rỗng/attachment -> không rep")
+                log.debug("Bỏ qua do content rỗng/attachment")
                 return
         else:
-            print("🔍 [Watcher Debug] Watcher TẮT và không mention -> bỏ qua")
             return
 
         if not should_reply:
@@ -454,7 +449,7 @@ class Watcher(commands.Cog):
                     if image_parts:
                         prompt_parts.extend(image_parts)
 
-                    response = await model.generate_content_async(prompt_parts)
+                    response = await asyncio.wait_for(model.generate_content_async(prompt_parts), timeout=45)
                     reply_text = config.config.extract_response_text(response)
                     if not reply_text:
                         reply_text = "T bị lag xíu, nói lại đi 🥀"
@@ -473,7 +468,7 @@ class Watcher(commands.Cog):
                                         if urls:
                                             gif_urls.extend(urls)
                                     except Exception as e:
-                                        print(f"⚠️ [Watcher] GIF lỗi: {e}")
+                                        log.warning("GIF lỗi: %s", e)
                                 reply_text = clean_text.strip()[:2000] if clean_text.strip() else reply_text
                     except Exception:
                         pass
@@ -510,7 +505,7 @@ class Watcher(commands.Cog):
                                 else:
                                     await webhook.send(content=reply_text or "🥀", username=webhook_name, allowed_mentions=discord.AllowedMentions.none(), wait=True)
                             except Exception as e2:
-                                print(f"⚠️ [Watcher] webhook fallback fail: {e2}")
+                                log.warning("webhook fallback fail: %s", e2)
                                 await message.reply(reply_text or "🥀", mention_author=False)
                         # GIFs qua webhook
                         for url in gif_urls:
@@ -545,10 +540,12 @@ class Watcher(commands.Cog):
                 if image_parts:
                     prompt_parts.extend(image_parts)
 
-                response = await model.generate_content_async(prompt_parts)
+                response = await asyncio.wait_for(model.generate_content_async(prompt_parts), timeout=45)
                 reply_text = config.config.extract_response_text(response)
                 if not reply_text:
                     reply_text = "T bị lag xíu, nói lại đi 🥀"
+                # Ép đúng 8 emoji cho phép (GenA-Bot chính)
+                reply_text = config.enforce_allowed_emojis(reply_text)
                 reply_text = reply_text[:2000]
 
                 # GIF handling cho default (strip JSON nhưng không gửi nếu tắt)
@@ -584,9 +581,7 @@ class Watcher(commands.Cog):
                     config.config.increment_flash_rpd()
 
         except Exception as e:
-            print(f"❌ [Watcher] lỗi khi reply: {e}")
-            import traceback
-            traceback.print_exc()
+            log.error("lỗi khi reply: %s", e, exc_info=True)
 
 
 async def setup(bot: commands.Bot):

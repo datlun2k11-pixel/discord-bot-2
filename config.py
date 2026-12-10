@@ -2,6 +2,7 @@ import os
 import re
 import json
 import time
+import asyncio
 import tempfile
 import shutil
 from datetime import datetime, timezone, timedelta
@@ -210,6 +211,24 @@ _client = genai.Client(api_key=GOOGLE_API_KEY)
 _async_client = _client.aio
 
 # ============================================
+# 3.1 SHARED HTTP SESSION (tái sử dụng aiohttp session)
+# ============================================
+# Set giữ reference các background save task (tránh GC trước khi hoàn thành)
+_SAVE_TASKS: set = set()
+
+# Tạo 1 session duy nhất, tái sử dụng cho mọi OpenAI-compatible call
+# (Groq selector, /setup provider...) -> tiết kiệm TLS handshake mỗi request
+_http_session = None
+
+def get_http_session():
+    """Lấy aiohttp session dùng chung (lazy init, tự tạo lại nếu đã đóng)"""
+    global _http_session
+    if _http_session is None or _http_session.closed:
+        import aiohttp
+        _http_session = aiohttp.ClientSession()
+    return _http_session
+
+# ============================================
 # 4. CẤU HÌNH BIẾN TOÀN CỤC (AN TOÀN)
 # ============================================
 class BotConfig:
@@ -332,7 +351,17 @@ class BotConfig:
     def lock_rpd_until_midnight(self):
         self._reset_rpd_if_new_day()
         self.rpd_count = FLASH_RPD_LIMIT
-        save_all_data()
+        # TỐI ƯU: save_all_data là I/O sync (ghi 10 file JSON) -> đẩy sang thread
+        # để không chặn event loop khi bot đang trả lời user
+        try:
+            loop = asyncio.get_running_loop()
+            # create_task + giữ reference qua background set
+            t = loop.create_task(asyncio.to_thread(save_all_data))
+            _SAVE_TASKS.add(t)
+            t.add_done_callback(_SAVE_TASKS.discard)
+        except RuntimeError:
+            # Không có event loop (gọi từ sync context/atexit) -> chạy trực tiếp
+            save_all_data()
 
     # --- MODEL METHODS ---
     def get_model(self, model_name: Optional[str] = None) -> "GeminiModelWrapper":
@@ -632,7 +661,6 @@ class OpenAICompatibleWrapper:
         self.temperature = generation_config.get("temperature", 0.7)
 
     async def generate_content_async(self, contents: list) -> object:
-        import aiohttp
         import base64
 
         system_msg = None
@@ -669,16 +697,16 @@ class OpenAICompatibleWrapper:
             "temperature": self.temperature,
         }
 
-        async with aiohttp.ClientSession() as session:
-            async with session.post(
-                f"{self.base_url}/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {self.api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-            ) as resp:
-                data = await resp.json()
+        session = await get_http_session()
+        async with session.post(
+            f"{self.base_url}/chat/completions",
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+        ) as resp:
+            data = await resp.json()
 
         if "choices" in data and len(data["choices"]) > 0:
             text = data["choices"][0]["message"]["content"]

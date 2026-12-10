@@ -23,6 +23,14 @@ CHANNEL_MEMORY: Dict[int, deque] = {}
 # Lock cho thread-safe memory saving (khởi tạo lazy để tránh lỗi event loop)
 _save_lock: asyncio.Lock = None
 _save_counter = 0  # Khởi tạo biến đếm toàn cục
+# Giữ reference các background task (tránh bị GC trước khi hoàn thành)
+_bg_tasks: set = set()
+
+def _spawn_bg_task(coro):
+    """Tạo background task và giữ reference (best practice asyncio.create_task)"""
+    task = asyncio.create_task(coro)
+    _bg_tasks.add(task)
+    task.add_done_callback(_bg_tasks.discard)
 
 # File lưu memory (để khi restart bot vẫn nhớ)
 MEMORY_FILE = "channel_memory.json"
@@ -393,21 +401,12 @@ async def _handle_character_mention(
         author_name = message.author.display_name or message.author.name
         channel_context = get_channel_context(channel.id, max_messages=15)
 
-        # Lấy old_history cho character channel (dùng ctx_key = guild-channel? dùng channel id)
+        # TỐI ƯU TOKEN: chỉ dùng CHANNEL_MEMORY làm context duy nhất.
+        # (chat_history trùng nội dung với CHANNEL_MEMORY trong cùng channel
+        #  -> gửi cả 2 làm prompt phình 2 lần mà không thêm thông tin)
         ctx_key = config.get_context_key(message)
         if ctx_key not in config.chat_history:
             config.chat_history[ctx_key] = []
-        old_history = config.chat_history[ctx_key]
-        old_history_text = ""
-        if old_history:
-            history_lines = []
-            for item in old_history[-10:]:
-                if item["role"] == "user":
-                    name = item.get("display_name", "User")
-                    history_lines.append(f"{name}: {item['parts'][0]}")
-                else:
-                    history_lines.append(f"Bot ({matched_char['name']}): {item['parts'][0]}")
-            old_history_text = "\n".join(history_lines)
 
         reply_info = ""
         if message.reference and message.reference.resolved and isinstance(message.reference.resolved, discord.Message):
@@ -421,9 +420,6 @@ async def _handle_character_mention(
         prompt_parts = [system_instruction]
         prompt_parts.append("\n--- LỊCH SỬ CHAT 15 TIN GẦN NHẤT ---")
         prompt_parts.append(channel_context)
-        if old_history_text:
-            prompt_parts.append("\n--- LỊCH SỬ TƯƠNG TÁC CŨ ---")
-            prompt_parts.append(old_history_text)
         if reply_info:
             prompt_parts.append(reply_info)
         prompt_parts.append(f"\n--- TIN NHẮN CỦA {author_name.upper()} (gọi {matched_char['name']}) ---")
@@ -436,7 +432,8 @@ async def _handle_character_mention(
 
         # --- GỌI AI ---
         async with channel.typing():
-            response = await model.generate_content_async(prompt_parts)
+            # Timeout 45s: tránh giữ typing() vô hạn nếu API treo
+            response = await asyncio.wait_for(model.generate_content_async(prompt_parts), timeout=45)
             response_text = config.extract_response_text(response)
             if not response_text:
                 response_text = "T bị câm ngang API r, nói lại phát 🥀"
@@ -628,21 +625,13 @@ async def _handle_character_mention(
 def register_events(bot):
     @bot.event
     async def on_ready():
+        # LƯU Ý: on_ready có thể fire LẠI mỗi lần reconnect/RESUME.
+        # Việc sync slash commands đã chuyển sang setup_hook() (main.py)
+        # để chỉ chạy 1 lần duy nhất mỗi process — tránh rate limit Discord API.
         print(f"Bot đã đăng nhập với tên: {bot.user.name}")
         print(f"Default Model: {config.DEFAULT_MODEL_ID}")
         # Load memory từ file
         load_memory()
-        try:
-            # Thử sync commands
-            synced = await bot.tree.sync()
-            print(f"✅ Đã đồng bộ {len(synced)} lệnh slash.")
-            # Log tên các lệnh đã sync
-            command_names = [cmd.name for cmd in synced]
-            print(f"📋 Các lệnh đã sync: {', '.join(command_names)}")
-        except Exception as error:
-            print(f"❌ Lỗi đồng bộ lệnh: {error}")
-            import traceback
-            traceback.print_exc()
     @bot.event
     async def on_guild_join(guild: discord.Guild):
         try:
@@ -693,11 +682,12 @@ def register_events(bot):
             
             # Lưu memory sau mỗi 10 tin nhắn mới (giảm I/O, tối ưu cho Koyeb)
             # Dùng module-level counter với lock cho thread-safety
+            # TỐI ƯU: chạy trong thread riêng (to_thread) để không chặn event loop
             global _save_counter
             async with _get_save_lock():
                 _save_counter += 1
                 if _save_counter % 10 == 0:
-                    save_memory()
+                    _spawn_bg_task(asyncio.to_thread(save_memory))
             
         # Check global chat_enabled (tắt toàn bộ server + DM) - áp dụng cho cả Character webhook
         if not config.config.is_chat_enabled:
@@ -946,25 +936,14 @@ def register_events(bot):
 
                 # Lấy thông tin user
                 author_name = message.author.display_name or message.author.name
-                
+
                 # Lấy context từ channel memory (15 tin gần nhất)
                 channel_context = get_channel_context(message.channel.id, max_messages=15)
-                
-                # Lấy lịch sử chat cũ (để bot nhớ tương tác trước đó)
+
+                # TỐI ƯU TOKEN: bỏ old_history (trùng CHANNEL_MEMORY trong cùng channel),
+                # chỉ init chat_history để lưu tương tác sau này
                 if ctx_key not in config.chat_history:
                     config.chat_history[ctx_key] = []
-                old_history = config.chat_history[ctx_key]
-                
-                old_history_text = ""
-                if old_history:
-                    history_lines = []
-                    for item in old_history[-10:]:  # Chỉ lấy 10 tin cuối để tiết kiệm token
-                        if item["role"] == "user":
-                            name = item.get("display_name", "User")
-                            history_lines.append(f"{name}: {item['parts'][0]}")
-                        else:
-                            history_lines.append(f"Bot: {item['parts'][0]}")
-                    old_history_text = "\n".join(history_lines)
 
                 # Kiểm tra reply - kiểm tra kiểu dữ liệu an toàn
                 reply_info = ""
@@ -980,16 +959,11 @@ def register_events(bot):
 
                 # --- TẠO PROMPT CHUẨN (TỐI ƯU) ---
                 prompt_parts = [system_instruction]
-                
+
                 # Context từ channel (QUAN TRỌNG: 15 tin gần nhất)
                 prompt_parts.append("\n--- LỊCH SỬ CHAT 15 TIN GẦN NHẤT ---")
                 prompt_parts.append(channel_context)
-                
-                # Context từ tương tác cũ với bot (nếu có)
-                if old_history_text:
-                    prompt_parts.append("\n--- LỊCH SỬ TƯƠNG TÁC CŨ ---")
-                    prompt_parts.append(old_history_text)
-                
+
                 # Thông tin reply
                 if reply_info:
                     prompt_parts.append(reply_info)
@@ -1009,12 +983,15 @@ def register_events(bot):
                     prompt_parts.extend(image_parts)
 
                 # --- GỌI API ---
-                response = await model.generate_content_async(prompt_parts)
+                # Timeout 45s: tránh giữ typing() vô hạn nếu API treo
+                response = await asyncio.wait_for(model.generate_content_async(prompt_parts), timeout=45)
                 response_text = config.extract_response_text(response)
                 
                 if not response_text:
                     response_text = "T bị câm ngang API r, nói lại phát 🥀"
-                    
+
+                # Ép đúng 8 emoji cho phép (chỉ GenA-Bot chính)
+                response_text = config.enforce_allowed_emojis(response_text)
                 response_text = response_text[:2000].strip()
 
                 # --- GIF PARSING & FETCH (GIPHY via requests) ---

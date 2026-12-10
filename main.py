@@ -1,4 +1,6 @@
 import asyncio
+import logging
+import os
 import signal
 import atexit
 import threading
@@ -10,9 +12,44 @@ import config
 from cmd import register_commands
 from event import register_events, save_memory
 
+# === LOGGING SETUP (CỤM B) ===
+# LOG_LEVEL=DEBUG để bật debug log (mặc định INFO - không in debug mỗi tin nhắn)
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
+logging.basicConfig(
+    level=getattr(logging, LOG_LEVEL, logging.INFO),
+    format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+    datefmt="%H:%M:%S",
+)
+
 config.load_all_data()
 
-bot = commands.Bot(command_prefix="!", intents=config.build_intents())
+
+class GenABot(commands.Bot):
+    """Bot subclass - setup_hook chạy 1 LẦN duy nhất mỗi process khi login,
+    thay vì on_ready (on_ready có thể fire LẠI mỗi lần reconnect/RESUME
+    -> sync lặp gây rate limit Discord API)"""
+
+    async def setup_hook(self):
+        # Load Watcher extension để /watcher có mặt khi tree.sync()
+        try:
+            await self.load_extension("watcher")
+            print("✅ Đã load watcher extension (/watcher)")
+        except Exception as e:
+            print(f"⚠️ Lỗi load watcher extension: {e}")
+            import traceback
+            traceback.print_exc()
+
+        # Sync slash commands 1 lần duy nhất khi khởi động
+        try:
+            synced = await self.tree.sync()
+            print(f"✅ Đã đồng bộ {len(synced)} lệnh slash (setup_hook).")
+        except Exception as e:
+            print(f"❌ Lỗi đồng bộ lệnh: {e}")
+            import traceback
+            traceback.print_exc()
+
+
+bot = GenABot(command_prefix="!", intents=config.build_intents())
 
 register_commands(bot)
 register_events(bot)
@@ -122,15 +159,6 @@ async def main():
             pass
 
     start_keep_alive()
-
-    # Load Watcher extension để /watcher xuất hiện trong gợi ý Discord (bot.tree.sync sẽ sync)
-    try:
-        await bot.load_extension("watcher")
-        print("✅ Đã load watcher extension (/watcher)")
-    except Exception as e:
-        print(f"⚠️ Lỗi load watcher extension: {e}")
-        import traceback
-        traceback.print_exc()
 
     try:
         await bot.start(config.DISCORD_TOKEN)
