@@ -10,6 +10,12 @@ Một Discord bot thông minh được tích hợp AI để xử lý hội tho�
 - ⚡ **Real-time events**: Phản hồi nhanh với các sự kiện Discord
 - 🔧 **Cấu hình linh hoạt**: Dễ dàng tùy chỉnh qua biến môi trường
 
+## Quản lý model (Owner)
+
+- `/model`: xem model đang dùng và danh sách model **Free tier**.
+- `/model model:<chọn từ dropdown>`: chọn model trực tiếp, không cần chọn hành động hay gõ model ID.
+- Danh sách model được cập nhật theo [Google Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing).
+
 ## Cài đặt
 
 1. Clone repository:

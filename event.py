@@ -211,7 +211,7 @@ async def _describe_image(image_parts: list) -> Optional[str]:
         return None
     try:
         # Dùng model rẻ nhất để mô tả ảnh
-        desc_model = config.get_model("gemini-flash-lite-latest")
+        desc_model = config.get_model("gemini-3.5-flash-lite")
         desc_prompt = [
             "Mô tả ảnh này siêu ngắn gọn trong 1 câu (tối đa 15 từ), chỉ nội dung chính, không cảm xúc, không giải thích.",
         ]
