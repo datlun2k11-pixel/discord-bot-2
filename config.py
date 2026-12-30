@@ -183,22 +183,68 @@ if _port_raw and _port_raw.strip():
     PORT = int(_port_raw)
 
 # Cấu hình mặc định
-DEFAULT_MODEL_ID = "gemini-flash-lite-latest"  # Model Gemini mới nhất
+# Dùng Flash-Lite để giữ cơ chế RPD hiện tại; Helium/Hydrogen vẫn có trong
+# danh sách chọn cho owner. Cả hai đều có Free tier theo Google AI Studio.
+DEFAULT_MODEL_ID = "gemini-3.5-flash-lite"
 DEFAULT_MAX_TOKENS = 2048
 DEFAULT_TEMPERATURE = 0.7
 DEFAULT_HISTORY_LIMIT = 17  # Số tin nhắn nhớ trong channel
 DEFAULT_CONTEXT_LIMIT = 17  # Số tin nhắn nhớ trong chat_history
 
 # Bot version - tăng lên mỗi khi có update đáng chú ý
-BOT_VERSION = "2.0.0"
+BOT_VERSION = "2.1.0"
 
-# Danh sách model Gemini chính hãng (cập nhật từ Google Docs)
-AVAILABLE_MODELS = [
-    "gemini-flash-lite-latest",
-    "gemini-3.1-flash-lite",
-    "gemma-4-31b-it",
-    "gemma-4-26b-a4b-it",
+# Danh sách model text có Free tier theo Gemini Developer API pricing
+# (kiểm tra ngày 30/12/2026: https://ai.google.dev/gemini-api/docs/pricing).
+# Chỉ giữ model text stable phù hợp với bot; không đưa model ảnh/audio,
+# model paid (Carbon/Neon) hoặc model legacy/preview dễ gây nhầm lẫn.
+MODEL_CATALOG = [
+    {
+        "id": "gemini-helium",
+        "name": "Gemini Helium",
+        "note": "Mới nhất · đa dụng",
+    },
+    {
+        "id": "gemini-4-hydrogen",
+        "name": "Gemini Hydrogen",
+        "note": "Gemini 4 · coding/agentic",
+    },
+    {
+        "id": "gemini-3.8-flash",
+        "name": "Gemini 3.8 Flash",
+        "note": "Mạnh nhất dòng Flash",
+    },
+    {
+        "id": "gemini-3.6-flash",
+        "name": "Gemini 3.6 Flash",
+        "note": "Flash thế hệ trước · cân bằng",
+    },
+    {
+        "id": "gemini-3.5-flash-lite",
+        "name": "Gemini 3.5 Flash-Lite",
+        "note": "Nhanh · tiết kiệm · nhiều lượt",
+    },
+    {
+        "id": "gemini-3.1-flash-lite",
+        "name": "Gemini 3.1 Flash-Lite",
+        "note": "Nhẹ · tiết kiệm",
+    },
+    {
+        "id": "gemma-4-31b-it",
+        "name": "Gemma 4 31B IT",
+        "note": "Open model · Free only",
+    },
+    {
+        "id": "gemma-4-26b-a4b-it",
+        "name": "Gemma 4 26B A4B IT",
+        "note": "Open model · MoE · Free only",
+    },
 ]
+
+# Giữ AVAILABLE_MODELS là list[str] để các chỗ cũ vẫn tương thích.
+AVAILABLE_MODELS = [item["id"] for item in MODEL_CATALOG]
+MODEL_LABELS = {item["id"]: item["name"] for item in MODEL_CATALOG}
+MODEL_NOTES = {item["id"]: item["note"] for item in MODEL_CATALOG}
 
 # RPD limits
 FLASH_RPD_LIMIT = 500  # Tổng RPD cho tất cả model flash (gộp chung)
@@ -1105,11 +1151,14 @@ def load_all_data():
                 saved_model_id = model_data.get("current_model_id")
                 if saved_model_id in AVAILABLE_MODELS:
                     config.current_model_id = saved_model_id
-                    import sys
-                    sys.modules[__name__].current_model_id = saved_model_id
                     print(f"✅ Loaded model config: {saved_model_id}")
                 else:
+                    # Model cũ có thể đã bị Google deprecated; luôn fallback
+                    # về default hợp lệ và đồng bộ cả compatibility variable.
+                    config.current_model_id = DEFAULT_MODEL_ID
                     print(f"⚠️ Model '{saved_model_id}' không hợp lệ, dùng default: {DEFAULT_MODEL_ID}")
+                import sys
+                sys.modules[__name__].current_model_id = config.current_model_id
 
         # Load RPD tracking
         path = _resolve_path("rpd_lock.json")

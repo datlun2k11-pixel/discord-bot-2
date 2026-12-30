@@ -1022,15 +1022,20 @@ Joke phải:
         await interaction.response.send_message(f"Pong! 🏓 Độ trễ: {latency}ms")
 
     # --- MODEL COMMAND ---
-    @bot.tree.command(name="model", description="[Owner] Xem/đổi model Gemini đang dùng")
+    @bot.tree.command(name="model", description="[Owner] Chọn model Gemini Free tier")
     @app_commands.describe(
-        action="list (xem danh sách), current (xem model hiện tại), set (đổi model)",
-        model_id="Model ID cần đổi (chỉ cần khi action='set')"
+        model="Chọn model từ danh sách; bỏ trống để xem model hiện tại"
     )
+    @app_commands.choices(model=[
+        app_commands.Choice(
+            name=f"{item['name']} ({item['id']})"[:100],
+            value=item["id"],
+        )
+        for item in config.MODEL_CATALOG
+    ])
     async def model(
         interaction: discord.Interaction,
-        action: str,
-        model_id: Optional[str] = None
+        model: Optional[str] = None
     ):
         if interaction.user.id != config.OWNER_ID:
             embed = discord.Embed(
@@ -1041,73 +1046,79 @@ Joke phải:
             await interaction.response.send_message(embed=embed, ephemeral=True)
             return
 
-        if action == "list":
-            lines = ["**Danh sách model Gemini chính hãng:**\n"]
-            for m in config.AVAILABLE_MODELS:
-                marker = " ✅ **ĐANG DÙNG**" if m == config.current_model_id else ""
-                lines.append(f"• `{m}`{marker}")
-            
+        current_model = config.current_model_id
+
+        # Không truyền model: hiện current + danh sách, không cần tham số hành động/model_id.
+        if model is None:
+            lines = [
+                f"**Model đang dùng:** `{current_model}` "
+                f"({config.MODEL_LABELS.get(current_model, current_model)})",
+                "",
+                "**Model Free tier có thể chọn:**",
+            ]
+            for item in config.MODEL_CATALOG:
+                marker = " ✅ **ĐANG DÙNG**" if item["id"] == current_model else ""
+                lines.append(
+                    f"• **{item['name']}** — `{item['id']}` "
+                    f"· {item['note']}{marker}"
+                )
+
             embed = discord.Embed(
-                title="🤖 Danh sách Model Gemini",
+                title="🤖 Chọn model Gemini",
                 description="\n".join(lines),
                 color=BRAND_COLOR
             )
-            embed.set_footer(text=f"Model hiện tại: {config.current_model_id}")
-            await interaction.response.send_message(embed=embed, ephemeral=True)
-            return
-
-        if action == "current":
-            embed = discord.Embed(
-                title="🤖 Model hiện tại",
-                description=f"Bot đang dùng model: `{config.current_model_id}`",
-                color=SUCCESS_COLOR
+            embed.set_footer(
+                text="Dùng /model model:<chọn từ dropdown> để đổi · Tất cả model trong danh sách đều Free tier"
             )
             await interaction.response.send_message(embed=embed, ephemeral=True)
             return
 
-        if action == "set":
-            if not model_id:
-                await interaction.response.send_message(
-                    "❌ Thiếu `model_id`! Dùng `/model set <model_id>`",
-                    ephemeral=True
-                )
-                return
-            
-            if model_id not in config.AVAILABLE_MODELS:
-                available = ", ".join(f"`{m}`" for m in config.AVAILABLE_MODELS)
-                await interaction.response.send_message(
-                    f"❌ Model `{model_id}` không hợp lệ!\n\nModel có sẵn: {available}",
-                    ephemeral=True
-                )
-                return
-            
-            old_model = config.current_model_id
-            success = config.set_current_model(model_id)
-            
-            if success:
-                config.save_all_data()
-                
-                embed = discord.Embed(
-                    title="✅ Đã đổi model",
-                    color=SUCCESS_COLOR,
-                    description=(
-                        f"**Model cũ:** `{old_model}`\n"
-                        f"**Model mới:** `{model_id}`\n\n"
-                        f"Lưu ý: Model mới sẽ được áp dụng cho tất cả chat từ bây giờ."
-                    )
-                )
-                await interaction.response.send_message(embed=embed, ephemeral=True)
-            else:
-                await interaction.response.send_message(
-                    f"❌ Không thể đổi sang model `{model_id}`!",
-                    ephemeral=True
-                )
+        # Choices của Discord đã giới hạn giá trị; check lại để bảo vệ
+        # cả những interaction được gửi thủ công hoặc từ phiên bản cũ.
+        if model not in config.AVAILABLE_MODELS:
+            await interaction.response.send_message(
+                f"❌ Model `{model}` không có trong danh sách. "
+                "Hãy chọn lại bằng dropdown của tham số `model`.",
+                ephemeral=True
+            )
             return
 
-        await interaction.response.send_message(
-            "❌ Action không hợp lệ. Dùng: `list`, `current`, hoặc `set`",
-            ephemeral=True
-        )
+        if model == current_model:
+            embed = discord.Embed(
+                title="ℹ️ Model đang được dùng",
+                description=(
+                    f"Bot đang dùng **{config.MODEL_LABELS.get(model, model)}** "
+                    f"(`{model}`). Không cần đổi lại."
+                ),
+                color=BRAND_COLOR
+            )
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+            return
+
+        old_model = current_model
+        success = config.set_current_model(model)
+
+        if success:
+            config.save_all_data()
+
+            embed = discord.Embed(
+                title="✅ Đã đổi model",
+                color=SUCCESS_COLOR,
+                description=(
+                    f"**Model cũ:** `{old_model}`\n"
+                    f"**Model mới:** **{config.MODEL_LABELS.get(model, model)}** "
+                    f"(`{model}`)\n"
+                    f"· {config.MODEL_NOTES.get(model, 'Free tier')}\n\n"
+                    "Model mới sẽ được áp dụng cho tất cả chat từ bây giờ."
+                )
+            )
+            await interaction.response.send_message(embed=embed, ephemeral=True)
+        else:
+            await interaction.response.send_message(
+                f"❌ Không thể đổi sang model `{model}`! Vui lòng thử lại.",
+                ephemeral=True
+            )
 
     # --- USAGE COMMAND ---
     @bot.tree.command(name="usage", description="📊 Kiểm tra số lượt chat của người dùng")
